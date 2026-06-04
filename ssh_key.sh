@@ -74,29 +74,23 @@ get_github_key() {
         die "GitHub API error: ${msg}"
     fi
  
-    # Parse line by line: "id" always appears before "key" in each object
-    local ids=() keys=()
-    local cur_id=""
+    local ids=() keys=() cur_id="" cur_key=""
     while IFS= read -r line; do
-        case "$line" in
-            *'"id":' *|*'"id": '*)
-                cur_id=$(echo "$line" | grep -oE '[0-9]{5,}')
-                ;;
-            *'"key":' *|*'"key": '*)
-                local cur_key
-                cur_key=$(echo "$line" | sed 's/.*"key": *"//; s/"[,]*$//')
-                if [ -n "$cur_id" ] && [ -n "$cur_key" ]; then
-                    ids+=("$cur_id")
-                    keys+=("$cur_key")
-                    cur_id=""
-                fi
-                ;;
-        esac
+        if echo "$line" | grep -q '"id":'; then
+            cur_id=$(echo "$line" | grep -oE '[0-9]{5,}')
+        elif echo "$line" | grep -q '"key":'; then
+            cur_key=$(echo "$line" | sed 's/.*"key": *"//; s/"[,]*$//')
+            if [ -n "$cur_id" ] && [ -n "$cur_key" ]; then
+                ids+=("$cur_id")
+                keys+=("$cur_key")
+                cur_id=""
+                cur_key=""
+            fi
+        fi
     done <<< "$api_resp"
  
     [ "${#keys[@]}" -eq 0 ] && die "No SSH keys found for GitHub account: ${KEY_ID}"
  
-    # Single key: use directly
     if [ "${#keys[@]}" -eq 1 ]; then
         echo -e "${INFO} Found 1 key, using it automatically."
         printf "  [1] ID: %-12s  Type: %s\n" "${ids[0]}" "$(echo "${keys[0]}" | awk '{print $1}')"
@@ -105,15 +99,11 @@ get_github_key() {
         return
     fi
  
-    # Multiple keys: show list and prompt
     echo -e "${INFO} Found ${#keys[@]} keys for user ${KEY_ID}:\n"
     local i
     for i in "${!keys[@]}"; do
-        local keytype created
-        keytype=$(echo "${keys[$i]}" | awk '{print $1}')
-        # Extract created_at from api_resp for display (best-effort)
         printf "  [%d] ID: %-12s  Type: %s\n" \
-            $((i+1)) "${ids[$i]}" "$keytype"
+            $((i+1)) "${ids[$i]}" "$(echo "${keys[$i]}" | awk '{print $1}')"
     done
     echo ""
     echo "  [a] Install all keys"
