@@ -63,50 +63,62 @@ get_github_key() {
         [ -z "$KEY_ID" ] && die "Invalid input."
     fi
     echo -e "${INFO} Fetching key(s) for GitHub user: ${KEY_ID}"
-
-    # Use GitHub API to get keys with id and type info
+ 
     local api_resp
     api_resp=$(curl -fsSL "https://api.github.com/users/${KEY_ID}/keys") \
         || die "Failed to reach GitHub API."
-
-    # Check for API error (e.g. user not found returns {"message":"Not Found",...})
+ 
     if echo "$api_resp" | grep -q '"message"'; then
-        local msg; msg=$(echo "$api_resp" | grep -o '"message":"[^"]*"' | cut -d'"' -f4)
+        local msg
+        msg=$(echo "$api_resp" | grep -o '"message":"[^"]*"' | cut -d'"' -f4)
         die "GitHub API error: ${msg}"
     fi
-
-    # Parse ids and keys using only bash + grep/sed (no jq dependency)
+ 
+    # Parse line by line: "id" always appears before "key" in each object
     local ids=() keys=()
-    local entry id key
-    while IFS= read -r entry; do
-        id=$(echo "$entry"  | grep -o '"id":[0-9]*'       | grep -o '[0-9]*')
-        key=$(echo "$entry" | grep -o '"key":"[^"]*"'     | sed 's/"key":"//;s/"$//')
-        [ -n "$id" ] && [ -n "$key" ] && ids+=("$id") && keys+=("$key")
-    done < <(echo "$api_resp" | tr '}' '\n')
-
+    local cur_id=""
+    while IFS= read -r line; do
+        case "$line" in
+            *'"id":' *|*'"id": '*)
+                cur_id=$(echo "$line" | grep -oE '[0-9]{5,}')
+                ;;
+            *'"key":' *|*'"key": '*)
+                local cur_key
+                cur_key=$(echo "$line" | sed 's/.*"key": *"//; s/"[,]*$//')
+                if [ -n "$cur_id" ] && [ -n "$cur_key" ]; then
+                    ids+=("$cur_id")
+                    keys+=("$cur_key")
+                    cur_id=""
+                fi
+                ;;
+        esac
+    done <<< "$api_resp"
+ 
     [ "${#keys[@]}" -eq 0 ] && die "No SSH keys found for GitHub account: ${KEY_ID}"
-
-    # If only one key, use it directly without prompting
+ 
+    # Single key: use directly
     if [ "${#keys[@]}" -eq 1 ]; then
         echo -e "${INFO} Found 1 key, using it automatically."
-        echo -e "  [1] ID: ${ids[0]}  ${keys[0]:0:40}..."
+        printf "  [1] ID: %-12s  Type: %s\n" "${ids[0]}" "$(echo "${keys[0]}" | awk '{print $1}')"
         PUB_KEY="${keys[0]}"
         validate_pubkey "$PUB_KEY"
         return
     fi
-
-    # Multiple keys: display list and let user choose
+ 
+    # Multiple keys: show list and prompt
     echo -e "${INFO} Found ${#keys[@]} keys for user ${KEY_ID}:\n"
     local i
     for i in "${!keys[@]}"; do
-        local keytype keycomment
-        keytype=$(echo "${keys[$i]}"   | awk '{print $1}')
-        keycomment=$(echo "${keys[$i]}" | awk '{print $NF}')
-        printf "  [%d] ID: %-12s  Type: %-20s  Comment: %s\n" \
-            $((i+1)) "${ids[$i]}" "$keytype" "$keycomment"
+        local keytype created
+        keytype=$(echo "${keys[$i]}" | awk '{print $1}')
+        # Extract created_at from api_resp for display (best-effort)
+        printf "  [%d] ID: %-12s  Type: %s\n" \
+            $((i+1)) "${ids[$i]}" "$keytype"
     done
-    echo -e "  [a] Install all keys\n"
-
+    echo ""
+    echo "  [a] Install all keys"
+    echo ""
+ 
     local choice
     while true; do
         read -r -p "Select key to install [1-${#keys[@]}/a]: " choice
@@ -119,10 +131,10 @@ get_github_key() {
             echo -e "${INFO} Selected key ID: ${ids[$((choice-1))]}"
             break
         else
-            echo -e "${WARN} Invalid choice, please enter a number between 1 and ${#keys[@]}, or 'a'."
+            echo -e "${WARN} Invalid choice, enter 1-${#keys[@]} or 'a'."
         fi
     done
-
+ 
     validate_pubkey "$PUB_KEY"
 }
 
